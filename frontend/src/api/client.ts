@@ -50,6 +50,51 @@ export type StreamHandlers = {
   onError?: (message: string) => void;
 };
 
+export type SessionDocument = {
+  id: string;
+  filename: string;
+  mime: string | null;
+  char_count: number;
+  created_at: string;
+  preview: string;
+};
+
+export async function fetchDocuments(sessionId: string): Promise<SessionDocument[]> {
+  const r = await fetch(url(`/api/sessions/${sessionId}/documents`));
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+export async function uploadDocument(
+  sessionId: string,
+  file: File,
+): Promise<{ id: string; filename: string; char_count: number; preview: string }> {
+  const fd = new FormData();
+  fd.append("file", file);
+  const r = await fetch(url(`/api/sessions/${sessionId}/documents`), {
+    method: "POST",
+    body: fd,
+  });
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+export async function deleteDocument(sessionId: string, docId: string): Promise<void> {
+  const r = await fetch(url(`/api/sessions/${sessionId}/documents/${docId}`), { method: "DELETE" });
+  if (!r.ok) throw new Error(await r.text());
+}
+
+export async function fetchDocumentFull(sessionId: string, docId: string): Promise<{
+  id: string;
+  content: string;
+  filename: string;
+  char_count: number;
+}> {
+  const r = await fetch(url(`/api/sessions/${sessionId}/documents/${docId}`));
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
 export async function streamChat(
   body: {
     session_id?: string | null;
@@ -57,13 +102,19 @@ export async function streamChat(
     system_prompt?: string | null;
     model?: string | null;
     temperature: number;
+    include_documents?: boolean;
+    document_context_max_chars?: number;
   },
   handlers: StreamHandlers,
 ): Promise<void> {
   const r = await fetch(url("/api/chat/stream"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify({
+      include_documents: true,
+      document_context_max_chars: 24_000,
+      ...body,
+    }),
   });
   if (!r.ok || !r.body) {
     handlers.onError?.(await r.text());

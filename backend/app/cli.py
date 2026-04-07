@@ -15,6 +15,7 @@ from rich.markdown import Markdown
 
 from app.core import store
 from app.core.config import get_settings
+from app.core.document_context import merge_system_with_documents
 from app.core.llm import chat_completion, chat_completion_stream, with_system_prompt
 
 app = typer.Typer(no_args_is_help=True)
@@ -83,7 +84,9 @@ async def _chat_async(
         user_msg = {"role": "user", "content": line}
         await store.append_message(sid, user_msg)
         base = history + [user_msg]
-        messages = with_system_prompt(base, system_prompt)
+        doc_text = await store.documents_context_text(sid, 24_000)
+        merged_sys = merge_system_with_documents(system_prompt, doc_text)
+        messages = with_system_prompt(base, merged_sys)
         start_len = len(messages)
 
         title_row = await store.get_session(sid)

@@ -43,6 +43,20 @@ async def init_db() -> None:
             )
             """
         )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS documents (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                filename TEXT NOT NULL,
+                mime TEXT,
+                char_count INTEGER NOT NULL,
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+            )
+            """
+        )
         await db.commit()
 
 
@@ -82,6 +96,7 @@ async def get_session(session_id: str) -> dict | None:
 async def delete_session(session_id: str) -> bool:
     async with aiosqlite.connect(_db_path()) as db:
         await db.execute("PRAGMA foreign_keys = ON")
+        await db.execute("DELETE FROM documents WHERE session_id = ?", (session_id,))
         await db.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
         cur = await db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
         await db.commit()
@@ -170,3 +185,94 @@ async def export_session_json(session_id: str) -> dict | None:
         return None
     msgs = await load_messages(session_id)
     return {"session": session, "messages": msgs}
+
+
+async def add_document(
+    session_id: str,
+    doc_id: str,
+    filename: str,
+    mime: str | None,
+    content: str,
+) -> None:
+    now = _now_iso()
+    async with aiosqlite.connect(_db_path()) as db:
+        await db.execute(
+            """
+            INSERT INTO documents (id, session_id, filename, mime, char_count, content, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (doc_id, session_id, filename, mime, len(content), content, now),
+        )
+        await db.commit()
+    await touch_session(session_id)
+
+
+async def list_documents(session_id: str) -> list[dict]:
+    async with aiosqlite.connect(_db_path()) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            """
+            SELECT id, filename, mime, char_count, created_at,
+                   SUBSTR(content, 1, 240) AS preview
+            FROM documents WHERE session_id = ? ORDER BY created_at ASC
+            """,
+            (session_id,),
+        )
+        rows = await cur.fetchall()
+    return [dict(r) for r in rows]
+
+
+async def get_document(session_id: str, doc_id: str) -> dict | None:
+    async with aiosqlite.connect(_db_path()) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            """
+            SELECT id, session_id, filename, mime, char_count, content, created_at
+            FROM documents WHERE session_id = ? AND id = ?
+            """,
+            (session_id, doc_id),
+        )
+        row = await cur.fetchone()
+    return dict(row) if row else None
+
+
+async def delete_document(session_id: str, doc_id: str) -> bool:
+    async with aiosqlite.connect(_db_path()) as db:
+        cur = await db.execute(
+            "DELETE FROM documents WHERE session_id = ? AND id = ?",
+            (session_id, doc_id),
+        )
+        await db.commit()
+        ok = cur.rowcount > 0
+    if ok:
+        await touch_session(session_id)
+    return ok
+
+
+async def documents_context_text(session_id: str, max_total_chars: int) -> str:
+    """Concatenate document bodies for LLM context, newest last, hard-truncated."""
+    async with aiosqlite.connect(_db_path()) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            "SELECT filename, content FROM documents WHERE session_id = ? ORDER BY created_at ASC",
+            (session_id,),
+        )
+        rows = await cur.fetchall()
+    if not rows:
+        return ""
+    parts: list[str] = []
+    used = 0
+    for r in rows:
+        header = f"### 文件：{r['filename']}\n\n"
+        body = str(r["content"])
+        chunk = header + body + "\n\n"
+        if used + len(chunk) > max_total_chars:
+            remain = max_total_chars - used - len(header) - 20
+            if remain < 200:
+                break
+            chunk = header + body[:remain] + "\n\n[此文件在上下文中已截断]\n\n"
+        parts.append(chunk)
+        used += len(chunk)
+        if used >= max_total_chars:
+            break
+    return "".join(parts).strip()

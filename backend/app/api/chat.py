@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from app.core import store
 from app.core.config import get_settings
+from app.core.document_context import merge_system_with_documents
 from app.core.llm import chat_completion, chat_completion_stream, with_system_prompt
 
 router = APIRouter()
@@ -19,6 +20,8 @@ class ChatBody(BaseModel):
     system_prompt: str | None = None
     model: str | None = None
     temperature: float = Field(default=0.7, ge=0, le=2)
+    include_documents: bool = True
+    document_context_max_chars: int = Field(default=24_000, ge=0, le=200_000)
 
 
 def _sse(data: dict[str, Any]) -> str:
@@ -52,7 +55,13 @@ async def chat(body: ChatBody) -> dict[str, Any]:
     await store.append_message(session_id, user_msg)
 
     base = history + [user_msg]
-    messages = with_system_prompt(base, body.system_prompt)
+    doc_text = ""
+    if body.include_documents and body.document_context_max_chars > 0:
+        doc_text = await store.documents_context_text(
+            session_id, body.document_context_max_chars
+        )
+    merged_sys = merge_system_with_documents(body.system_prompt, doc_text)
+    messages = with_system_prompt(base, merged_sys)
     start_len = len(messages)
 
     assistant, api_messages = await chat_completion(
@@ -97,7 +106,13 @@ async def _stream_events(body: ChatBody) -> AsyncIterator[str]:
     await store.append_message(session_id, user_msg)
 
     base = history + [user_msg]
-    messages = with_system_prompt(base, body.system_prompt)
+    doc_text = ""
+    if body.include_documents and body.document_context_max_chars > 0:
+        doc_text = await store.documents_context_text(
+            session_id, body.document_context_max_chars
+        )
+    merged_sys = merge_system_with_documents(body.system_prompt, doc_text)
+    messages = with_system_prompt(base, merged_sys)
     start_len = len(messages)
 
     yield _sse({"type": "session", "session_id": session_id})
